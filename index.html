@@ -136,7 +136,7 @@ table.t tr.sub td{font-size:12px;color:var(--muted);background:color-mix(in srgb
     <h2>Evolução</h2>
     <div class="grid">
       <div class="card"><h3>Acompanhamento mensal</h3><p class="note">% de improdutivas por mês e meta (tracejado). Segue só o filtro de centro. Meses sem detalhe vêm da aba Apoio.</p><div class="chart" id="cMensal"></div></div>
-      <div class="card"><h3>Visão semanal</h3><p class="note">% por semana do mês (seg–dom). Clique numa barra para filtrar.</p><div class="chart" id="cSemanal"></div></div>
+      <div class="card"><h3>Visão semanal</h3><p class="note">% por semana do mês (seg–dom). Clique numa barra para filtrar. Barra tracejada com <b>*</b> é semana parcial: o mês corta a semana e sobram menos de 6 dias úteis, então o % dela oscila muito.</p><div class="chart" id="cSemanal"></div></div>
     </div>
 
     <h2>Onde e em quê</h2>
@@ -261,6 +261,16 @@ function semana(ymd){
   const off=(new Date(y,mo-1,1).getDay()+6)%7, dim=new Date(y,mo,0).getDate();
   const n=Math.floor((d+off-1)/7)+1, ini=Math.max(1,(n-1)*7-off+1), fim=Math.min(dim,n*7-off);
   return `S${n} (${String(ini).padStart(2,'0')}–${String(fim).padStart(2,'0')}/${String(mo).padStart(2,'0')})`;
+}
+// Dias úteis (seg–sáb; domingo nunca tem ordem) que a semana tem DENTRO do mês.
+// A primeira e a última do mês podem perder dias úteis, e aí o % delas oscila muito.
+// Lê o intervalo do próprio rótulo e o ano/mês das linhas do grupo.
+const DU_SEMANA = 6;
+function diasUteisDaSemana(label, mes){
+  const m=/\((\d{2})–(\d{2})\//.exec(String(label)); if(!m || !mes) return DU_SEMANA;
+  const [y,mo]=String(mes).split('-').map(Number); let n=0;
+  for (let d=+m[1]; d<=+m[2]; d++) if (new Date(y,mo-1,d).getDay()!==0) n++;
+  return n;
 }
 async function lerInforme(file){
   const buf = await file.arrayBuffer();
@@ -422,7 +432,7 @@ function chartMensal(){
 function chartSemanal(){
   const box=document.getElementById('cSemanal'); box.replaceChildren();
   const rows=filtrar(['sem']);
-  const sem=[...d3.group(rows,r=>r.semana)].map(([s,v])=>{ const i=contaImp(v); return {s,total:v.length,improd:i,pct:i/v.length}; }).sort((a,b)=>a.s.localeCompare(b.s));
+  const sem=[...d3.group(rows,r=>r.semana)].map(([s,v])=>{ const i=contaImp(v), du=diasUteisDaSemana(s, v[0]&&v[0].mes); return {s,total:v.length,improd:i,pct:i/v.length,du,parcial:du<DU_SEMANA}; }).sort((a,b)=>a.s.localeCompare(b.s));
   if(!sem.length) return vazio(box);
   const meta=S.f.mot?null:metaDe(S.f.uo||AREA);
   const W=Math.max(300,box.clientWidth), H=230, m={t:26,r:8,b:40,l:8};
@@ -432,13 +442,19 @@ function chartSemanal(){
   const bw=Math.min(60,x.bandwidth()), off=(x.bandwidth()-bw)/2, tip=tipFor(box);
   const g=svg.selectAll('g.b').data(sem).join('g').attr('class','b clk');
   g.append('rect').attr('x',d=>x(d.s)).attr('width',x.bandwidth()).attr('y',m.t).attr('height',H-m.t-m.b).attr('fill','transparent');
+  const corBarra = d => meta!=null&&d.pct>meta?css('--bad'):css('--acc');
   g.append('rect').attr('x',d=>x(d.s)+off).attr('width',bw).attr('y',d=>y(d.pct)).attr('height',d=>y(0)-y(d.pct)).attr('rx',4)
-    .attr('fill',d=>meta!=null&&d.pct>meta?css('--bad'):css('--acc')).attr('opacity',d=>S.f.sem&&d.s!==S.f.sem?.35:1);
-  g.append('text').attr('class','val').attr('x',d=>x(d.s)+x.bandwidth()/2).attr('y',d=>y(d.pct)-6).attr('text-anchor','middle').text(d=>fPct(d.pct));
+    .attr('fill',corBarra).attr('fill-opacity',d=>d.parcial?.25:1)
+    .attr('stroke',d=>d.parcial?corBarra(d):null).attr('stroke-width',d=>d.parcial?1.5:null).attr('stroke-dasharray',d=>d.parcial?'4 3':null)
+    .attr('opacity',d=>S.f.sem&&d.s!==S.f.sem?.35:1);
+  g.append('text').attr('class','val').attr('x',d=>x(d.s)+x.bandwidth()/2).attr('y',d=>y(d.pct)-6).attr('text-anchor','middle')
+    .attr('fill-opacity',d=>d.parcial?.65:null).text(d=>fPct(d.pct)+(d.parcial?'*':''));
   g.append('text').attr('x',d=>x(d.s)+x.bandwidth()/2).attr('y',H-m.b+15).attr('text-anchor','middle').style('fill',css('--fg')).text(d=>d.s.split(' ')[0]);
-  g.append('text').attr('x',d=>x(d.s)+x.bandwidth()/2).attr('y',H-m.b+30).attr('text-anchor','middle').text(d=>x.bandwidth()>62?(d.s.split(' ')[1]||'').replace(/[()]/g,''):'');
+  g.append('text').attr('x',d=>x(d.s)+x.bandwidth()/2).attr('y',H-m.b+30).attr('text-anchor','middle')
+    .text(d=> d.parcial ? (x.bandwidth()>62?`${d.du}d · parcial`:'parcial') : (x.bandwidth()>62?(d.s.split(' ')[1]||'').replace(/[()]/g,''):''));
   if (meta!=null) svg.append('line').attr('x1',m.l).attr('x2',W-m.r).attr('y1',y(meta)).attr('y2',y(meta)).attr('stroke',css('--ref')).attr('stroke-dasharray','5 4').attr('stroke-width',1.5);
-  g.on('mousemove',(ev,d)=>tip.show(ev,d.s,[`${fPct(d.pct)} improdutivas`,`${fInt(d.improd)} de ${fInt(d.total)} ordens`,meta!=null?`meta ${fPct(meta)}`:'']))
+  g.on('mousemove',(ev,d)=>tip.show(ev,d.s,[`${fPct(d.pct)} improdutivas`,`${fInt(d.improd)} de ${fInt(d.total)} ordens`,meta!=null?`meta ${fPct(meta)}`:'',
+      d.parcial?`semana parcial — só ${d.du} ${d.du>1?'dias úteis':'dia útil'} dentro do mês, % instável`:'']))
    .on('mouseleave',()=>tip.hide()).on('click',(ev,d)=>{ S.f.sem = S.f.sem===d.s?null:d.s; render(); });
 }
 
